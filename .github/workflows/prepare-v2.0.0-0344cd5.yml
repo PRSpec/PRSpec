@@ -1,0 +1,95 @@
+name: Prepare PRSpec v2.0.0 on the reviewed main commit
+on:
+  push:
+    branches: [ops/prepare-v2.0.0-0344cd5]
+permissions: {}
+concurrency:
+  group: prepare-prspec-2-0-0
+  cancel-in-progress: false
+env:
+  RELEASE_SHA: 0344cd5f198822068cb18820a6b2f1bf957b486d
+  TAG: v2.0.0
+jobs:
+  verify:
+    if: >-
+      github.repository == 'PRSpec/PRSpec' && github.actor == 'PRSpec' &&
+      github.actor_id == '373357210' && github.event.repository.private == false &&
+      github.event.created == true && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 0344cd5f198822068cb18820a6b2f1bf957b486d
+          persist-credentials: false
+      - name: Verify public main, approved CI, every required job and unused release name
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$RELEASE_SHA"
+          test "$(gh api "$repo/actions/workflows/publish.yml" --jq .state)" = active
+          test "$TAG" = "v$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')"
+          gh api "$repo/git/matching-refs/tags/$TAG" | jq -e 'type == "array" and length == 0'
+          gh api "$repo/releases?per_page=1" | jq -e 'type == "array" and length == 0'
+          gh api "$repo/actions/workflows/ci.yml/runs?branch=main&head_sha=$RELEASE_SHA" |
+            jq -e --arg sha "$RELEASE_SHA" '.workflow_runs | map(select(.event == "push" or .event == "workflow_dispatch")) | first |
+              .id == 51776405070 and .head_sha == $sha and .status == "completed" and .conclusion == "success"'
+          gh api "$repo/actions/runs/51776405070/jobs?filter=latest&per_page=100" |
+            python3 -I -c 'import json, os, runpy, sys; runpy.run_path("scripts/check_release.py")["check_jobs"](json.load(sys.stdin), 51776405070, os.environ["RELEASE_SHA"])'
+          echo "Verified the five required jobs on $RELEASE_SHA."
+      - name: Require authenticated evidence that both GHCR tags are unused before creating a Git tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -I -c 'import os, runpy; runpy.run_path("scripts/check_release.py")["check_tags"]("prspec/prspec", "2.0.0", os.environ["RELEASE_SHA"])'
+          echo "Both GHCR tags are unused."
+  annotate:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Create only a new annotated tag for the approved fork commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$RELEASE_SHA"
+          gh api "$repo/git/matching-refs/tags/$TAG" | jq -e 'type == "array" and length == 0'
+          gh api "$repo/releases?per_page=1" | jq -e 'type == "array" and length == 0'
+          object=$(gh api --method POST "$repo/git/tags" -f tag="$TAG" -f type=commit -f object="$RELEASE_SHA" \
+            -f message="PRSpec 2.0.0 distribution from the PRSpec/PRSpec fork. CI https://github.com/PRSpec/PRSpec/actions/runs/51776405070")
+          jq -e --arg sha "$RELEASE_SHA" --arg tag "$TAG" '.tag == $tag and .object.type == "commit" and .object.sha == $sha' <<<"$object"
+          sha=$(jq -er '.sha | select(test("^[a-f0-9]{40}$"))' <<<"$object")
+          gh api --method POST "$repo/git/refs" -f ref="refs/tags/$TAG" -f sha="$sha" |
+            jq -e --arg sha "$sha" '.object.type == "tag" and .object.sha == $sha'
+          echo "Created $TAG at $RELEASE_SHA with annotated object $sha."
+  dispatch:
+    needs: annotate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Dispatch the unchanged main publication workflow for this tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          sha=$(gh api "$repo/git/ref/tags/$TAG" | jq -er '.object | select(.type == "tag") | .sha')
+          gh api "$repo/git/tags/$sha" |
+            jq -e --arg sha "$RELEASE_SHA" --arg tag "$TAG" '.tag == $tag and .object.type == "commit" and .object.sha == $sha'
+          test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$RELEASE_SHA"
+          gh workflow run publish.yml --repo "$GITHUB_REPOSITORY" --ref main -f tag="$TAG"
