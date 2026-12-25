@@ -1,95 +1,70 @@
-name: Prepare PRSpec v2.0.0 on the reviewed main commit
+name: Verify PRSpec 2.0.0 distribution
 on:
   push:
     branches: [ops/prepare-v2.0.0-0344cd5]
-permissions: {}
-concurrency:
-  group: prepare-prspec-2-0-0
-  cancel-in-progress: false
-env:
-  RELEASE_SHA: 0344cd5f198822068cb18820a6b2f1bf957b486d
-  TAG: v2.0.0
+permissions:
+  contents: read
+  actions: read
 jobs:
   verify:
     if: >-
       github.repository == 'PRSpec/PRSpec' && github.actor == 'PRSpec' &&
       github.actor_id == '373357210' && github.event.repository.private == false &&
-      github.event.created == true && github.run_attempt == '1'
+      github.event.before == '36f317b2a27c6160f524062c72e1dd9ae55a2a91'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      actions: read
-      packages: read
+    timeout-minutes: 12
+    env:
+      RELEASE_SHA: 0344cd5f198822068cb18820a6b2f1bf957b486d
+      IMAGE: ghcr.io/prspec/prspec@sha256:ababea5510f76fd17b11100dd2474ec673fcea38d03e8e2137ac2e372967d1b4
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: 0344cd5f198822068cb18820a6b2f1bf957b486d
           persist-credentials: false
-      - name: Verify public main, approved CI, every required job and unused release name
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Pull anonymously by digest, verify provenance and run the tagged smoke test
         run: |
           set -euo pipefail
-          repo="repos/$GITHUB_REPOSITORY"
           test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
-          test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$RELEASE_SHA"
-          test "$(gh api "$repo/actions/workflows/publish.yml" --jq .state)" = active
-          test "$TAG" = "v$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')"
-          gh api "$repo/git/matching-refs/tags/$TAG" | jq -e 'type == "array" and length == 0'
-          gh api "$repo/releases?per_page=1" | jq -e 'type == "array" and length == 0'
-          gh api "$repo/actions/workflows/ci.yml/runs?branch=main&head_sha=$RELEASE_SHA" |
-            jq -e --arg sha "$RELEASE_SHA" '.workflow_runs | map(select(.event == "push" or .event == "workflow_dispatch")) | first |
-              .id == 51776405070 and .head_sha == $sha and .status == "completed" and .conclusion == "success"'
-          gh api "$repo/actions/runs/51776405070/jobs?filter=latest&per_page=100" |
-            python3 -I -c 'import json, os, runpy, sys; runpy.run_path("scripts/check_release.py")["check_jobs"](json.load(sys.stdin), 51776405070, os.environ["RELEASE_SHA"])'
-          echo "Verified the five required jobs on $RELEASE_SHA."
-      - name: Require authenticated evidence that both GHCR tags are unused before creating a Git tag
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          python3 -I -c 'import os, runpy; runpy.run_path("scripts/check_release.py")["check_tags"]("prspec/prspec", "2.0.0", os.environ["RELEASE_SHA"])'
-          echo "Both GHCR tags are unused."
-  annotate:
-    needs: verify
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: write
-    steps:
-      - name: Create only a new annotated tag for the approved fork commit
+          export DOCKER_CONFIG
+          DOCKER_CONFIG=$(mktemp -d)
+          printf '{"auths":{}}\n' > "$DOCKER_CONFIG/config.json"
+          docker pull "$IMAGE"
+          docker image inspect "$IMAGE" | jq -e --arg rev "$RELEASE_SHA" --arg img "$IMAGE" '
+            .[0] | (.RepoDigests | index($img)) != null and
+            .Os == "linux" and .Architecture == "amd64" and
+            .Config.Labels["org.opencontainers.image.source"] == "https://github.com/PRSpec/PRSpec" and
+            .Config.Labels["org.opencontainers.image.revision"] == $rev and
+            .Config.Labels["org.opencontainers.image.version"] == "2.0.0"'
+          scripts/docker-smoke.sh "$IMAGE"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.13.18"
+      - name: Verify publisher, annotated tag and downloaded wheel bytes
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           repo="repos/$GITHUB_REPOSITORY"
           test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$RELEASE_SHA"
-          gh api "$repo/git/matching-refs/tags/$TAG" | jq -e 'type == "array" and length == 0'
-          gh api "$repo/releases?per_page=1" | jq -e 'type == "array" and length == 0'
-          object=$(gh api --method POST "$repo/git/tags" -f tag="$TAG" -f type=commit -f object="$RELEASE_SHA" \
-            -f message="PRSpec 2.0.0 distribution from the PRSpec/PRSpec fork. CI https://github.com/PRSpec/PRSpec/actions/runs/51776405070")
-          jq -e --arg sha "$RELEASE_SHA" --arg tag "$TAG" '.tag == $tag and .object.type == "commit" and .object.sha == $sha' <<<"$object"
-          sha=$(jq -er '.sha | select(test("^[a-f0-9]{40}$"))' <<<"$object")
-          gh api --method POST "$repo/git/refs" -f ref="refs/tags/$TAG" -f sha="$sha" |
-            jq -e --arg sha "$sha" '.object.type == "tag" and .object.sha == $sha'
-          echo "Created $TAG at $RELEASE_SHA with annotated object $sha."
-  dispatch:
-    needs: annotate
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      actions: write
-    steps:
-      - name: Dispatch the unchanged main publication workflow for this tag
-        env:
-          GH_TOKEN: ${{ github.token }}
+          gh api "$repo/git/ref/tags/v2.0.0" | jq -e '.object.type == "tag" and .object.sha == "3932ba6938c0a5701599ee206d8487a61620f7f2"'
+          gh api "$repo/git/tags/3932ba6938c0a5701599ee206d8487a61620f7f2" | jq -e --arg sha "$RELEASE_SHA" '.object.sha == $sha and .object.type == "commit"'
+          gh api "$repo/actions/runs/51777621466" | jq -e --arg sha "$RELEASE_SHA" '
+            .head_sha == $sha and .head_branch == "main" and .path == ".github/workflows/publish.yml"
+            and .status == "completed" and .conclusion == "success"'
+          cd "$RUNNER_TEMP"
+          gh api "$repo/actions/artifacts/17845700723/zip" > prspec-wheel.zip
+          echo "6e9a4298958dc66b7999cadb2e08f4eb805821a17a83da62a1bc250fdbedaa59  prspec-wheel.zip" | sha256sum -c -
+          unzip -q prspec-wheel.zip -d dist
+          cd dist
+          sha256sum -c SHA256SUMS
+          echo "fc788a387a452e2d76882c2bb81528d37919429b7243ac0c3409f6895d8a4bd4  prspec-2.0.0-py3-none-any.whl" | sha256sum -c -
+      - name: Install the exact workflow wheel in a fresh environment and run the CLI
         run: |
           set -euo pipefail
-          repo="repos/$GITHUB_REPOSITORY"
-          sha=$(gh api "$repo/git/ref/tags/$TAG" | jq -er '.object | select(.type == "tag") | .sha')
-          gh api "$repo/git/tags/$sha" |
-            jq -e --arg sha "$RELEASE_SHA" --arg tag "$TAG" '.tag == $tag and .object.type == "commit" and .object.sha == $sha'
-          test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$RELEASE_SHA"
-          gh workflow run publish.yml --repo "$GITHUB_REPOSITORY" --ref main -f tag="$TAG"
+          python -m venv "$RUNNER_TEMP/clean"
+          "$RUNNER_TEMP/clean/bin/pip" install --require-hashes --only-binary=:all: -r requirements.lock
+          cd "$RUNNER_TEMP"
+          clean/bin/pip install --no-index --no-deps dist/prspec-2.0.0-py3-none-any.whl
+          clean/bin/pip check
+          clean/bin/prspec --version | grep -F '2.0.0'
+          clean/bin/prspec witness --eip 4844 --list | grep -F EIP4844-GAS-PER-BLOB
