@@ -1,70 +1,191 @@
-name: Verify PRSpec 2.0.0 distribution
+name: Publish checked PRSpec 2.0.0 release assets
 on:
   push:
     branches: [ops/prepare-v2.0.0-0344cd5]
-permissions:
-  contents: read
-  actions: read
+permissions: {}
+concurrency:
+  group: prspec-release-2-0-0
+  cancel-in-progress: false
 jobs:
-  verify:
+  release:
     if: >-
       github.repository == 'PRSpec/PRSpec' && github.actor == 'PRSpec' &&
       github.actor_id == '373357210' && github.event.repository.private == false &&
-      github.event.before == '36f317b2a27c6160f524062c72e1dd9ae55a2a91'
+      github.event.before == 'dd53d65a95d0fedba6eb9f076747d1e232714c73' && github.run_attempt == '1'
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
     env:
       RELEASE_SHA: 0344cd5f198822068cb18820a6b2f1bf957b486d
-      IMAGE: ghcr.io/prspec/prspec@sha256:ababea5510f76fd17b11100dd2474ec673fcea38d03e8e2137ac2e372967d1b4
+      TAG: v2.0.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: 0344cd5f198822068cb18820a6b2f1bf957b486d
           persist-credentials: false
-      - name: Pull anonymously by digest, verify provenance and run the tagged smoke test
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
-          export DOCKER_CONFIG
-          DOCKER_CONFIG=$(mktemp -d)
-          printf '{"auths":{}}\n' > "$DOCKER_CONFIG/config.json"
-          docker pull "$IMAGE"
-          docker image inspect "$IMAGE" | jq -e --arg rev "$RELEASE_SHA" --arg img "$IMAGE" '
-            .[0] | (.RepoDigests | index($img)) != null and
-            .Os == "linux" and .Architecture == "amd64" and
-            .Config.Labels["org.opencontainers.image.source"] == "https://github.com/PRSpec/PRSpec" and
-            .Config.Labels["org.opencontainers.image.revision"] == $rev and
-            .Config.Labels["org.opencontainers.image.version"] == "2.0.0"'
-          scripts/docker-smoke.sh "$IMAGE"
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: "3.13.18"
-      - name: Verify publisher, annotated tag and downloaded wheel bytes
+      - name: Verify all five jobs, publication, clean verification and release files
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           repo="repos/$GITHUB_REPOSITORY"
-          test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$RELEASE_SHA"
-          gh api "$repo/git/ref/tags/v2.0.0" | jq -e '.object.type == "tag" and .object.sha == "3932ba6938c0a5701599ee206d8487a61620f7f2"'
-          gh api "$repo/git/tags/3932ba6938c0a5701599ee206d8487a61620f7f2" | jq -e --arg sha "$RELEASE_SHA" '.object.sha == $sha and .object.type == "commit"'
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          gh api "$repo/actions/workflows/ci.yml/runs?branch=main&head_sha=$RELEASE_SHA" |
+            jq -e --arg sha "$RELEASE_SHA" '.workflow_runs | map(select(.event == "push" or .event == "workflow_dispatch")) | first |
+              .id == 51776405070 and .head_sha == $sha and .status == "completed" and .conclusion == "success"'
+          gh api "$repo/actions/runs/51776405070/jobs?filter=latest&per_page=100" |
+            python3 -I -c 'import json, os, runpy, sys; runpy.run_path("scripts/check_release.py")["check_jobs"](json.load(sys.stdin), 51776405070, os.environ["RELEASE_SHA"])'
           gh api "$repo/actions/runs/51777621466" | jq -e --arg sha "$RELEASE_SHA" '
             .head_sha == $sha and .head_branch == "main" and .path == ".github/workflows/publish.yml"
             and .status == "completed" and .conclusion == "success"'
+          gh api "$repo/actions/runs/51777977890" | jq -e '
+            .head_sha == "dd53d65a95d0fedba6eb9f076747d1e232714c73" and .status == "completed" and .conclusion == "success"'
+          gh api "$repo/actions/jobs/160070541659" | jq -e '.run_id == 51777977890 and .conclusion == "success"'
           cd "$RUNNER_TEMP"
           gh api "$repo/actions/artifacts/17845700723/zip" > prspec-wheel.zip
           echo "6e9a4298958dc66b7999cadb2e08f4eb805821a17a83da62a1bc250fdbedaa59  prspec-wheel.zip" | sha256sum -c -
           unzip -q prspec-wheel.zip -d dist
-          cd dist
-          sha256sum -c SHA256SUMS
+          cd dist && sha256sum -c SHA256SUMS
           echo "fc788a387a452e2d76882c2bb81528d37919429b7243ac0c3409f6895d8a4bd4  prspec-2.0.0-py3-none-any.whl" | sha256sum -c -
-      - name: Install the exact workflow wheel in a fresh environment and run the CLI
+          echo "ac29caa3d25b6ab2bb54a044119e836f817a7c32f54e09677c3276d91ddfc4e3  SHA256SUMS" | sha256sum -c -
+      - name: Assemble reviewed release notes and local demonstration
         run: |
           set -euo pipefail
-          python -m venv "$RUNNER_TEMP/clean"
-          "$RUNNER_TEMP/clean/bin/pip" install --require-hashes --only-binary=:all: -r requirements.lock
           cd "$RUNNER_TEMP"
-          clean/bin/pip install --no-index --no-deps dist/prspec-2.0.0-py3-none-any.whl
-          clean/bin/pip check
-          clean/bin/prspec --version | grep -F '2.0.0'
-          clean/bin/prspec witness --eip 4844 --list | grep -F EIP4844-GAS-PER-BLOB
+          cat > NOTES.md <<'NOTES'
+          PRSpec checks Ethereum execution-client source against pinned EIP text. Version 2.0.0 includes deterministic EIP-1559 and EIP-4844 witnesses, an installed CLI, optional local or API-based model analysis and a non-root Linux amd64 container.
+          
+          This distribution is published by the **PRSpec/PRSpec project fork** from [commit 0344cd5](https://github.com/PRSpec/PRSpec/commit/0344cd5f198822068cb18820a6b2f1bf957b486d). It is the same commit as [Fosurero/PRSpec PR #30](https://github.com/Fosurero/PRSpec/pull/30). The package metadata links to the original project. The CI and distribution evidence below comes from the fork.
+          
+          ## Install or run
+          
+          Download the wheel and `SHA256SUMS` below. Use the [tagged integration guide](https://github.com/PRSpec/PRSpec/blob/v2.0.0/docs/integration.md) for the Python 3.13.18 runtime lock, model configuration, estimated costs and clean-checkout demo.
+          
+          ```bash
+          sha256sum -c SHA256SUMS
+          docker run --rm ghcr.io/prspec/prspec@sha256:ababea5510f76fd17b11100dd2474ec673fcea38d03e8e2137ac2e372967d1b4 --version
+          ```
+          
+          - Wheel SHA-256 `fc788a387a452e2d76882c2bb81528d37919429b7243ac0c3409f6895d8a4bd4`
+          - [Container](https://github.com/PRSpec/PRSpec/pkgs/container/prspec) · `ghcr.io/prspec/prspec:2.0.0` · use the immutable digest above for reproducibility.
+          - [Five successful CI jobs](https://github.com/PRSpec/PRSpec/actions/runs/51776405070) · [Build and publication](https://github.com/PRSpec/PRSpec/actions/runs/51777621466) · [Anonymous image pull and clean wheel installation](https://github.com/PRSpec/PRSpec/actions/runs/51777977890)
+          
+          ## Demo evidence
+          
+          Run `./scripts/demo.sh` from the tagged checkout. The [local Besu report](https://github.com/PRSpec/PRSpec/releases/download/v2.0.0/DEMO.md) records three matching constants and one apparent model false positive. Review model findings against the source. Matching constants alone cannot prove behavioral compliance.
+          NOTES
+          cat > DEMO.md <<'DEMO'
+          # PRSpec 2.0.0 · Besu and EIP-1559
+          
+          This is a local integration test of the [published wheel build](https://github.com/PRSpec/PRSpec/actions/runs/51777621466) at commit `0344cd5f198822068cb18820a6b2f1bf957b486d`. The [clean runner](https://github.com/PRSpec/PRSpec/actions/runs/51777977890) separately verified installation and the image.
+          
+          ## Reproduce
+          
+          On Linux amd64 with the [prerequisites](https://github.com/PRSpec/PRSpec/blob/v2.0.0/docs/integration.md), run `./scripts/demo.sh` from a clean checkout of `v2.0.0`. The script builds the checkout. To test the download itself, this run installed the hash-verified workflow wheel and runtime lock in a fresh Python 3.13.18 environment outside the checkout. It ran the same [demo steps](https://github.com/PRSpec/PRSpec/blob/v2.0.0/scripts/demo.sh) from the installed CLI, with preloaded model and server downloads checked against their SHA-256 pins.
+          
+          - All three mapped EIP-1559 constants matched the pinned Besu source.
+          - Qwen2.5-Coder-0.5B-Instruct Q4_K_M used one loopback request with `--no-cloud`. The request took 36.24 s and used 1,875 input and 200 output tokens. Model verification was off. The cloud model API fee was $0. Hardware and download costs are separate.
+          - **Apparent false positive.** The model cited [line 20](https://github.com/besu-eth/besu/blob/8f01c7a3200780b00163ab76d544e0ef6646da41/ethereum/core/src/main/java/org/hyperledger/besu/ethereum/mainnet/feemarket/LondonFeeMarket.java#L20), an import. [Lines 87–110](https://github.com/besu-eth/besu/blob/8f01c7a3200780b00163ab76d544e0ef6646da41/ethereum/core/src/main/java/org/hyperledger/besu/ethereum/mainnet/feemarket/LondonFeeMarket.java#L87-L110) already use the parent block's gas used and target gas used. This manual review found no support for the allegation. Other client behavior and caller inputs were outside this test.
+          
+          ## Raw model report
+          
+          The following machine-generated candidate is unconfirmed. The confidence number is a model output. Model answers and timings can vary.
+          
+          ```json
+          {
+            "metadata": {
+              "title": "EIP-1559 Compliance Report - besu",
+              "eip_number": 1559,
+              "client": "besu",
+              "timestamp": "2026-12-25T11:28:32.234645",
+              "analyzer": "Local (qwen2.5-coder-0.5b)",
+              "version": "2.0.0"
+            },
+            "summary": {
+              "overall_status": "PARTIAL",
+              "average_confidence": 75,
+              "files_analyzed": 1,
+              "total_issues": 1,
+              "high_severity": 0,
+              "medium_severity": 1,
+              "low_severity": 0,
+              "verification": {
+                "verified": false,
+                "confirmed": 0,
+                "disputed": 0,
+                "refuted": 0
+              }
+            },
+            "results": [
+              {
+                "file_name": "Multi-file context",
+                "source_files": [
+                  "ethereum/core/src/main/java/org/hyperledger/besu/ethereum/mainnet/feemarket/LondonFeeMarket.java"
+                ],
+                "client_ref": "8f01c7a3200780b00163ab76d544e0ef6646da41",
+                "source_sha256": {
+                  "ethereum/core/src/main/java/org/hyperledger/besu/ethereum/mainnet/feemarket/LondonFeeMarket.java": "ecfbf90b94d89d69d793b977a94eb8505f7765d184ee6480731112d7a22d6da0"
+                },
+                "spec_sha256": "06942614aaace74989c3a2e1cda6e91f1f53411a1fe14feac0b10a9cffdecadf",
+                "status": "PARTIAL_MATCH",
+                "confidence": 75,
+                "issues": [
+                  {
+                    "type": "INCORRECT_LOGIC",
+                    "severity": "MEDIUM",
+                    "spec_reference": "EIP-1559 specification",
+                    "code_location": "LondonFeeMarket.java:20",
+                    "description": "The base fee calculation logic is incorrect. It should be based on the parent block's gas used and target gas used.",
+                    "potential_impact": "This could lead to security issues or consensus failures if the base fee is not correctly calculated.",
+                    "suggestion": "Update the base fee calculation logic in LondonFeeMarket.java."
+                  }
+                ],
+                "summary": "The code partially implements the EIP-1559 specification, but there are some deviations from the specified behavior. The base fee calculation logic should be based on the parent block's gas used and target gas used.",
+                "meta": {
+                  "model": "qwen2.5-coder-0.5b",
+                  "latency_s": 36.24,
+                  "model_version": "qwen2.5-coder-0.5b",
+                  "finish_reason": "stop",
+                  "prompt_token_count": 1875,
+                  "candidates_token_count": 200
+                },
+                "raw_response": "{\n    \"status\": \"PARTIAL_MATCH\",\n    \"confidence\": 75,\n    \"issues\": [\n        {\n            \"type\": \"INCORRECT_LOGIC\",\n            \"severity\": \"MEDIUM\",\n            \"spec_reference\": \"EIP-1559 specification\",\n            \"code_location\": \"LondonFeeMarket.java:20\",\n            \"description\": \"The base fee calculation logic is incorrect. It should be based on the parent block's gas used and target gas used.\",\n            \"potential_impact\": \"This could lead to security issues or consensus failures if the base fee is not correctly calculated.\",\n            \"suggestion\": \"Update the base fee calculation logic in LondonFeeMarket.java.\"\n        }\n    ],\n    \"summary\": \"The code partially implements the EIP-1559 specification, but there are some deviations from the specified behavior. The base fee calculation logic should be based on the parent block's gas used and target gas used.\"\n}"
+              }
+            ]
+          }
+          ```
+          DEMO
+          echo "86b5a16ab9009093284d1c49e10ae9da51a77bb67251ff8a956052b600c7b4a7  NOTES.md" | sha256sum -c -
+          echo "6a46580da24c5e3e65e29f29d12ccb5bc22a3dde7c757b9a76f633d4c39c1185  DEMO.md" | sha256sum -c -
+      - name: Create a new draft at the existing tag, check all asset hashes and publish only that draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          repo="repos/$GITHUB_REPOSITORY"
+          verify_source() {
+            test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$RELEASE_SHA"
+            gh api "$repo/git/ref/tags/$TAG" | jq -e '.object.type == "tag" and .object.sha == "3932ba6938c0a5701599ee206d8487a61620f7f2"'
+            gh api "$repo/git/tags/3932ba6938c0a5701599ee206d8487a61620f7f2" |
+              jq -e --arg sha "$RELEASE_SHA" '.object.sha == $sha and .object.type == "commit" and .tag == "v2.0.0"'
+          }
+          verify_source
+          gh api "$repo/releases?per_page=1" | jq -e 'type == "array" and length == 0'
+          id=$(gh api --method POST "$repo/releases" -f tag_name="$TAG" -f target_commitish="$RELEASE_SHA" \
+            -f name="PRSpec 2.0.0" -F body=@NOTES.md -F draft=true -F prerelease=false |
+            jq -er 'select(.draft and .tag_name == "v2.0.0") | .id | numbers')
+          echo "New draft ID $id"
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" dist/prspec-2.0.0-py3-none-any.whl dist/SHA256SUMS DEMO.md
+          gh api "$repo/releases/$id" | jq -e '
+            .draft and .tag_name == "v2.0.0" and (.assets | length == 3) and
+            all(.assets[]; .state == "uploaded") and
+            (.assets | map({key:.name,value:.digest}) | from_entries) == {
+              "prspec-2.0.0-py3-none-any.whl":"sha256:fc788a387a452e2d76882c2bb81528d37919429b7243ac0c3409f6895d8a4bd4",
+              "SHA256SUMS":"sha256:ac29caa3d25b6ab2bb54a044119e836f817a7c32f54e09677c3276d91ddfc4e3",
+              "DEMO.md":"sha256:6a46580da24c5e3e65e29f29d12ccb5bc22a3dde7c757b9a76f633d4c39c1185"}'
+          verify_source
+          gh api --method PATCH "$repo/releases/$id" -F draft=false |
+            jq -er 'select(.draft == false and .tag_name == "v2.0.0") | .html_url'
