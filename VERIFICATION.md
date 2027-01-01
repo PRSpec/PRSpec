@@ -2,6 +2,12 @@
 
 ## Public CI
 
+### Released v2.0.0 · December 25, 2026
+
+The [v2.0.0 release](https://github.com/PRSpec/PRSpec/releases/tag/v2.0.0) is published at [commit 0344cd5](https://github.com/PRSpec/PRSpec/commit/0344cd5f198822068cb18820a6b2f1bf957b486d). [All five CI jobs](https://github.com/PRSpec/PRSpec/actions/runs/51776405070) passed for that exact source. The [clean runner](https://github.com/PRSpec/PRSpec/actions/runs/51777977890) verified the public image and wheel. See the [canonical verification record](https://github.com/Fosurero/PRSpec/blob/main/VERIFICATION.md#public-ci) and [Milestone A evidence](https://github.com/Fosurero/PRSpec/blob/main/docs/milestone-a.md).
+
+### Earlier candidate runs
+
 [Candidate run #2](https://github.com/PRSpec/PRSpec/actions/runs/51736193290) passed all five jobs on
 [`PRSpec/PRSpec` at `b7e11ee`](https://github.com/PRSpec/PRSpec/commit/b7e11ee15c4dbaa869b1abb60503492a33f6cd54)
 on `release/milestone-a`. The [integration guide for that revision](https://github.com/PRSpec/PRSpec/blob/b7e11ee15c4dbaa869b1abb60503492a33f6cd54/docs/integration.md)
