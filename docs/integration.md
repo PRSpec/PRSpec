@@ -44,6 +44,34 @@ Inspect `.prspec-demo/server.log` locally. Reruns validate cached inputs. Move
 Python distributions, PyPI, GitHub and Hugging Face. Use `./scripts/demo.sh --witness-only`
 to omit the server and model, including on machines without the native runtime.
 
+## Install the published release
+
+The [project fork](https://github.com/PRSpec/PRSpec/releases/tag/v2.0.0) distributes version 2.0.0 as a wheel and Linux amd64 container.
+Use a new directory with uv, Git, curl and sha256sum. The example pins the runtime lock to the tagged source and verifies the wheel before installation.
+
+```bash
+git clone --branch v2.0.0 https://github.com/PRSpec/PRSpec.git prspec-2.0.0 || exit 1
+test "$(git -C prspec-2.0.0 rev-parse HEAD)" = 0344cd5f198822068cb18820a6b2f1bf957b486d || exit 1
+base=https://github.com/PRSpec/PRSpec/releases/download/v2.0.0
+curl --fail --location --remote-name "$base/prspec-2.0.0-py3-none-any.whl"
+curl --fail --location --remote-name "$base/SHA256SUMS"
+echo "fc788a387a452e2d76882c2bb81528d37919429b7243ac0c3409f6895d8a4bd4  prspec-2.0.0-py3-none-any.whl" | sha256sum -c - || exit 1
+sha256sum -c SHA256SUMS || exit 1
+uv venv --python 3.13.18 .venv
+uv pip sync --python .venv/bin/python --require-hashes --only-binary :all: prspec-2.0.0/requirements.lock
+uv pip install --python .venv/bin/python --no-index --no-deps prspec-2.0.0-py3-none-any.whl
+.venv/bin/prspec --version
+```
+
+For the [public image](https://github.com/PRSpec/PRSpec/pkgs/container/prspec), use the verified digest.
+
+```bash
+docker run --rm ghcr.io/prspec/prspec@sha256:ababea5510f76fd17b11100dd2474ec673fcea38d03e8e2137ac2e372967d1b4 --version
+```
+
+Run `./scripts/demo.sh` inside `prspec-2.0.0` for the [pinned analysis](#one-command-from-a-clean-checkout).
+For a byte comparison use that same tagged checkout. Later README changes affect wheel metadata.
+
 ## Install and reproduce the release wheel
 
 The release target is CPython 3.13.18 on Linux amd64. Other Python versions in CI
@@ -208,6 +236,62 @@ the claim and can differ substantially. Joint mode makes one primary request,
 per-file mode makes one per selected file. Default verification adds two per finding.
 Multiple output formats reuse results. Retries and [truncated attempts](evidence/2026-11-10/besu-pr5786/before-truncated.json)
 can cost money too. Cached tokens, negotiated discounts, taxes and provider changes affect invoices.
+
+### Gemini and OpenAI API estimates
+
+The default `gemini-3.8-flash` in [config.yaml](../config.yaml) uses the same
+analysis input as the other API providers. For approved cloud use, configure
+the key with the environment variables in the [CLI configuration reference](../README.md#configuration)
+and use `venv/bin/prspec analyze --provider gemini "${args[@]}"` from the
+[API example above](#local-and-api-key-paths). The command may incur charges.
+
+The [Gemini standard pricing](https://aistudio.google.com/docs/pricing#gemini-3.8-flash)
+effective **2027-01-01** is $1.50 per million uncached input tokens and
+$7.50 per million output tokens, including thinking. The alternative
+`gpt-6.1-sol` in config.yaml is listed at $2.00 / $10.00 per million
+[input / output tokens](https://developers.openai.com/api/docs/models/gpt-6.1-sol)
+for standard requests up to 272K input tokens. Both prices were checked
+2027-01-01.
+
+| Workload basis (one analysis run, verification off) | Assumed input tokens | Assumed billed output tokens | Gemini estimate (USD) | OpenAI estimate (USD) |
+| --- | ---: | ---: | ---: | ---: |
+| Focused Besu [historical run](evidence/2026-11-10/besu-pr5786/before.json) | 5,961 | 4,229 | 0.040659 | 0.054212 |
+| [LondonFeeMarket baseline](evidence/2026-11-10/meta-live/scoreboard/raw/run1-baseline-LondonFeeMarket.json) | 9,157 | 5,450 | 0.054611 | 0.072814 |
+| Planning scenario with additional reasoning allowance | 10,000 | 8,000 | 0.075000 | 0.100000 |
+
+Calculation: `(input_tokens × input_rate + billed_output_tokens × output_rate) / 1,000,000`.
+The first two rows reprice recorded workload sizes from Meta; they are not
+live Gemini or OpenAI measurements. Provider tokenization, structured
+response length and reasoning usage can differ. The planning scenario is
+illustrative, not a spending limit. Count all verification requests and
+retries separately; inspect provider usage metadata and reconcile the bill
+for an actual paid run. API estimates exclude discounts, taxes, caching,
+tool charges and runner costs. No paid API request was needed for this estimate.
+
+### Measured local CPU example
+
+On **2027-01-01** the unchanged v2.0.0 tag was run again with the existing
+private demo cache (dependencies, model and pinned input files already
+downloaded). [Recorded terminal output](https://github.com/Fosurero/PRSpec/blob/main/docs/evidence/2027-01-01/local-benchmark/terminal.txt)
+contains the hardware, version, witness checks, model usage, timing and exit status.
+
+| Item | Observed |
+| --- | --- |
+| Hardware | Linux x86-64 virtual environment, AMD EPYC 9V74 CPU, 9 logical CPUs visible, 9.7 GiB RAM visible |
+| Model | Qwen2.5-Coder-0.5B-Instruct Q4_K_M, llama.cpp CPU inference, 2 inference threads, no GPU |
+| Workload | One focused EIP-1559/Besu analysis; deterministic witnesses 3/3 matched |
+| Model usage and latency | 1,875 prompt tokens, 200 output tokens; 33.64 s measured inference/request latency |
+| Full cached demo wall time | **43.348 s**, exit 0; JSON, Markdown and HTML emitted |
+| Model API fees | **$0** (local inference) |
+| Illustrative compute cost | **$0.0012 per cached run**, using an assumed $0.10 per machine-hour: 43.348 × 0.10 / 3,600 |
+
+The hourly price is a budgeting assumption, not an invoice or a measured
+electricity charge. Replace it with the actual price for your machine;
+network, storage and setup are separate. The earlier
+[clean-checkout run](https://github.com/Fosurero/PRSpec/blob/main/docs/evidence/2026-12-29/clean-checkout/README.md)
+measured 130.34 s including downloads and setup. Both runs completed; the
+small local model's base-fee candidate was a false positive as explained
+in that evidence. These timing samples do not establish model accuracy.
 
 For a new supported Meta JSON report use `python3 scripts/estimate_cost.py PATH`.
 Inspect `results[].meta` and `results[].issues[].verification.calls[].meta`.
