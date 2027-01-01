@@ -6,7 +6,7 @@ The windows below are **tentative delivery targets** for planning, not binding d
 
 | Milestone | Target window (tentative) | Status |
 | --- | --- | --- |
-| A — Production-ready packaging and docs | Late December 2026 / early January 2027 | In progress |
+| A — Production-ready packaging and docs | Late December 2026 / early January 2027 | ✅ [Accepted January 1, 2027](https://initiatives.thedao.fund/initiative/automated-eip-compliance-checks-for-ethereum-clients#milestones) |
 | B — First client onboarding | January–February 2027 | Planned |
 | C — Live pipeline integration and continuous checking | February–March 2027 | Planned |
 | D — Multi-client adoption | March–April 2027 | Planned |
@@ -14,13 +14,11 @@ The windows below are **tentative delivery targets** for planning, not binding d
 
 ## A — Production-ready packaging and docs
 
-- [ ] Publish the CLI and Docker image using pinned, reproducible builds; provide one documented command that completes an analysis from a clean checkout.
-- [x] Publish integration documentation for local models and API-key-based inference, with realistic per-run cost estimates. [Public guide at `b7e11ee`](https://github.com/PRSpec/PRSpec/blob/b7e11ee15c4dbaa869b1abb60503492a33f6cd54/docs/integration.md).
-- [x] Demonstrate successful public CI running PRSpec's own test suite. [Candidate run #2](https://github.com/PRSpec/PRSpec/actions/runs/51736193290) passed all five jobs at `b7e11ee`.
+- [x] Published pinned CLI and Docker distributions and a documented one-command demo. [Release](https://github.com/PRSpec/PRSpec/releases/tag/v2.0.0) · [Reproduction record](https://github.com/Fosurero/PRSpec/blob/main/docs/evidence/2026-12-29/clean-checkout/README.md).
+- [x] Published local and API integration documentation with realistic per-run cost estimates and a measured local example. [Current integration guide](https://github.com/Fosurero/PRSpec/blob/main/docs/integration.md#per-run-cost).
+- [x] Public CI running PRSpec's own tests. [All five jobs passed](https://github.com/PRSpec/PRSpec/actions/runs/51776405070) at the released commit.
 
-See the [integration guide](integration.md), [verification record](../VERIFICATION.md) and [release checklist](release-2.0.0.md).
-For subsequent commits, check the exact SHA in [PRSpec/PRSpec release-branch CI](https://github.com/PRSpec/PRSpec/actions/workflows/ci.yml?query=branch%3Arelease%2Fmilestone-a).
-A tagged CLI, published image digest and reviewer acceptance remain outstanding.
+Milestone A was marked complete on January 1, 2027 on [TheDAO's initiative page](https://initiatives.thedao.fund/initiative/automated-eip-compliance-checks-for-ethereum-clients#milestones). See the [canonical Milestone A evidence page](https://github.com/Fosurero/PRSpec/blob/main/docs/milestone-a.md) and [current tracker](https://github.com/Fosurero/PRSpec/blob/main/docs/milestones.md).
 
 ## B — First client onboarding
 
